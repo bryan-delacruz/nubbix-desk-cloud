@@ -1,6 +1,6 @@
-# Nubbix Desk
+# Nubbix Desk Cloud
 
-[![CI](https://github.com/bryan-delacruz/nubbix-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/bryan-delacruz/nubbix-desk/actions/workflows/ci.yml)
+[![CI](https://github.com/bryan-delacruz/nubbix-desk-cloud/actions/workflows/ci.yml/badge.svg)](https://github.com/bryan-delacruz/nubbix-desk-cloud/actions/workflows/ci.yml)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?style=flat-square&logo=python&logoColor=white)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-1C3C3C?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-2.x_stdio_%2F_HTTP-000000?style=flat-square)
@@ -8,6 +8,8 @@
 ![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)
 
 [🇺🇸 Read in English](./README.md)
+
+> Continuación de [Nubbix Desk](https://github.com/bryan-delacruz/nubbix-desk), un proyecto de curso que se conserva como se entregó. Este repositorio lleva el mismo núcleo multiagente hacia producción: agrega una [API HTTP](docs/http-api.md) con aprobación de tickets en un paso aparte y una imagen de contenedor. El siguiente paso es desplegarlo en la nube. Los resultados de los evals son del proyecto original.
 
 **Mesa de ayuda interna multi-agente** construida con **LangGraph**, **RAG híbrido**, un servidor **Model Context Protocol (MCP)** propio para gestión de tickets, confirmación **human-in-the-loop (HITL)** y trazabilidad en **Langfuse**.
 
@@ -17,7 +19,7 @@ Forma parte de la **suite Nubbix AI**, construida sobre [Nubbix Triage](https://
 
 | Routing accuracy | Éxito end-to-end | Pasos promedio | Costo por consulta | Tests automatizados |
 | --- | --- | --- | --- | --- |
-| **100 %** (111/111) | **99,1 %** (110/111) | 3,17 | \$0,00030 | **128** offline (85 % cov) |
+| **100 %** (111/111) | **99,1 %** (110/111) | 3,17 | \$0,00030 | **151** offline (85 % cov) |
 
 > **Línea base (agente único escrito a mano**, mismo modelo, herramientas y dataset de 37 casos): **85,6 %** de routing y **82 %** de éxito end-to-end. Los dos sistemas corrieron el dataset completo tres veces. Ver [Por qué un grafo multi-agente](#por-qué-un-grafo-multi-agente).
 
@@ -76,7 +78,7 @@ mcp_server/             servidor MCP de tickets: validación, repositorio SQLite
 evals/                  dataset.jsonl (37 casos), runner.py, scoring.py y trazas exportadas
 prompts/                prompts versionados en YAML (router, specialist, escalator, baseline)
 ingest/                 indexación del corpus por dominio
-tests/                  128 tests offline de pytest (sin red ni API keys)
+tests/                  151 tests offline de pytest (sin red ni API keys)
 ```
 
 `src/domain` solo depende de Pydantic. El grafo recibe sus dependencias mediante inyección (`GraphDeps`), permitiendo pruebas 100 % determinísticas con fakes. Agregar un nuevo dominio requiere sumar el valor en `Domain`, su `DomainSpec` en `src/domain/models.py`, su documento en el corpus (y volver a correr la ingesta), su descripción en `prompts/router.yaml` y su categoría de tickets en `mcp_server/validation.py`. El grafo no cambia.
@@ -220,7 +222,7 @@ Trazas exportadas disponibles en el repo para revisión offline:
 python -m pytest --cov
 ```
 
-**128 tests offline** (85 % de cobertura global; 100 % en `agents/graph.py`, `agents/router.py`, `agents/escalator.py`, `src/domain/*` y `evals/scoring.py`) sin llamadas de red ni API keys.
+**151 tests offline** (85 % de cobertura global; 100 % en `agents/graph.py`, `agents/router.py`, `agents/escalator.py`, `src/domain/*` y `evals/scoring.py`) sin llamadas de red ni API keys.
 
 ## Limitaciones conocidas (roadmap de producción)
 
