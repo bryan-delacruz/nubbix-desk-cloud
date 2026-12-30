@@ -19,7 +19,7 @@ Part of the **Nubbix AI Suite**, building on [Nubbix Triage](https://github.com/
 
 | Routing accuracy | End-to-end success | Avg. LLM steps | Cost per query | Automated tests |
 | --- | --- | --- | --- | --- |
-| **100%** (111/111) | **99.1%** (110/111) | 3.17 | \$0.00030 | **151** offline (85% cov) |
+| **100%** (111/111) | **99.1%** (110/111) | 3.17 | \$0.00030 | **167** offline (87% cov) |
 
 > **Single-agent baseline** (hand-written loop with the exact same model, tools, and 37-case dataset): **85.6%** routing accuracy and **82.0%** end-to-end success. Both systems ran the full dataset three times. See [Why a multi-agent graph](#why-a-multi-agent-graph) for the full trade-off analysis.
 
@@ -80,7 +80,7 @@ mcp_server/             Standalone MCP ticket server: validation, SQLite repo, s
 evals/                  37-case trajectory dataset, runner, scorer, exported traces
 prompts/                Versioned YAML prompts (router, specialist, escalator, baseline)
 ingest/                 Per-domain document chunking and Chroma/BM25 indexing
-tests/                  151 offline pytest tests (no network or API keys)
+tests/                  167 offline pytest tests (no network or API keys)
 ```
 
 `src/domain` depends only on Pydantic. The graph receives all external dependencies through `GraphDeps` injection, keeping tests 100% deterministic with fakes. Adding a new domain requires a `Domain` enum value, a `DomainSpec` in `src/domain/models.py`, its corpus document (then re-run the ingestion), its description in `prompts/router.yaml`, and its ticket category in `mcp_server/validation.py`—the graph does not change.
@@ -274,7 +274,7 @@ Exported traces are committed in the repository for inspection without Langfuse 
 python -m pytest --cov
 ```
 
-**151 offline tests** run in ~11 seconds with **85% overall coverage** (100% on `agents/graph.py`, `agents/router.py`, `agents/escalator.py`, `src/domain/*`, and `evals/scoring.py`)—no network calls or API keys required. Coverage spans domain models, stopping rules, in-memory MCP server validation/ownership/error masking, handwritten baseline loop, LangGraph routing/fan-out/HITL/memory/escalation, fake-embedder knowledge base, prompts, and eval scoring.
+**167 offline tests** run in ~11 seconds with **87% overall coverage** (100% on `agents/graph.py`, `agents/router.py`, `agents/escalator.py`, `src/domain/*`, and `evals/scoring.py`)—no network calls or API keys required. Coverage spans domain models, stopping rules, in-memory MCP server validation/ownership/error masking, handwritten baseline loop, LangGraph routing/fan-out/HITL/memory/escalation, fake-embedder knowledge base, prompts, and eval scoring.
 
 ---
 
