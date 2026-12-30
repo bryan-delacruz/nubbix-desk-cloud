@@ -19,7 +19,7 @@ Forma parte de la **suite Nubbix AI**, construida sobre [Nubbix Triage](https://
 
 | Routing accuracy | Éxito end-to-end | Pasos promedio | Costo por consulta | Tests automatizados |
 | --- | --- | --- | --- | --- |
-| **100 %** (111/111) | **99,1 %** (110/111) | 3,17 | \$0,00030 | **151** offline (85 % cov) |
+| **100 %** (111/111) | **99,1 %** (110/111) | 3,17 | \$0,00030 | **167** offline (87 % cov) |
 
 > **Línea base (agente único escrito a mano**, mismo modelo, herramientas y dataset de 37 casos): **85,6 %** de routing y **82 %** de éxito end-to-end. Los dos sistemas corrieron el dataset completo tres veces. Ver [Por qué un grafo multi-agente](#por-qué-un-grafo-multi-agente).
 
@@ -78,7 +78,7 @@ mcp_server/             servidor MCP de tickets: validación, repositorio SQLite
 evals/                  dataset.jsonl (37 casos), runner.py, scoring.py y trazas exportadas
 prompts/                prompts versionados en YAML (router, specialist, escalator, baseline)
 ingest/                 indexación del corpus por dominio
-tests/                  151 tests offline de pytest (sin red ni API keys)
+tests/                  167 tests offline de pytest (sin red ni API keys)
 ```
 
 `src/domain` solo depende de Pydantic. El grafo recibe sus dependencias mediante inyección (`GraphDeps`), permitiendo pruebas 100 % determinísticas con fakes. Agregar un nuevo dominio requiere sumar el valor en `Domain`, su `DomainSpec` en `src/domain/models.py`, su documento en el corpus (y volver a correr la ingesta), su descripción en `prompts/router.yaml` y su categoría de tickets en `mcp_server/validation.py`. El grafo no cambia.
@@ -222,7 +222,7 @@ Trazas exportadas disponibles en el repo para revisión offline:
 python -m pytest --cov
 ```
 
-**151 tests offline** (85 % de cobertura global; 100 % en `agents/graph.py`, `agents/router.py`, `agents/escalator.py`, `src/domain/*` y `evals/scoring.py`) sin llamadas de red ni API keys.
+**167 tests offline** (87 % de cobertura global; 100 % en `agents/graph.py`, `agents/router.py`, `agents/escalator.py`, `src/domain/*` y `evals/scoring.py`) sin llamadas de red ni API keys.
 
 ## Limitaciones conocidas (roadmap de producción)
 

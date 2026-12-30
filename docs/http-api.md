@@ -25,10 +25,11 @@ docker run --rm -p 8080:8080 --read-only --tmpfs /tmp -e OPENAI_API_KEY -e API_T
 - **The server sets the employee's identity.** A request cannot name another employee. With SSO it would come from the JWT.
 - **HTTP always requires approval**, even if `HITL=false` is set for the CLI.
 - **An approval works once.** It is removed before the graph resumes, so two simultaneous requests cannot create two tickets.
-- **Limits:** requests per minute and a daily LLM budget. When the budget is reached, the API returns `503` until the next UTC day.
+- **One request at a time per conversation.** A second request on the same `thread_id` gets `409`; otherwise a person could approve a ticket other than the one shown.
+- **Limits:** requests per minute and a daily LLM budget. When the budget is reached, the API returns `503` until the next UTC day. The API does not start with an invalid limit or a model without a known price, because the budget would never trigger.
 
 ## Known limitations
 
-- Limits, pending approvals and conversations live in memory, and tickets in the container's `/tmp`. Run a single instance; a restart loses them. Postgres is the next step.
+- Limits, pending approvals and conversations live in memory, and tickets in the container's `/tmp`. Run a single instance; a restart loses them. Only the 200 most recently used conversations keep their memory. Postgres is the next step.
 - The budget is checked before each query, so concurrent queries can slightly exceed it. A query that fails halfway is not counted.
 - With `INGEST_ON_START=true`, each new container calls the embeddings API. If that call fails, the container does not start.
