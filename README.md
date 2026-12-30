@@ -9,7 +9,7 @@
 
 [🇪🇸 Leer en español](./README.es.md)
 
-> Continuation of [Nubbix Desk](https://github.com/bryan-delacruz/nubbix-desk), a course project kept as delivered. This repository takes the same multi-agent core toward production: it adds an [HTTP API](docs/http-api.md) with out-of-band ticket approval and a container image. Cloud deployment is the next step. The eval results below come from the original project.
+> Continuation of [Nubbix Desk](https://github.com/bryan-delacruz/nubbix-desk), a course project kept as delivered. This repository takes the same multi-agent core toward production: it adds an [HTTP API](docs/http-api.md) with out-of-band ticket approval and a container image. Each change to `main` is [deployed to Google Cloud Run](docs/deployment.md). The eval results below come from the original project.
 
 A production-oriented **multi-agent internal help desk** built with **LangGraph**, **hybrid RAG**, a custom **Model Context Protocol (MCP)** ticket server, **human-in-the-loop (HITL)** approval, and **Langfuse** observability.
 

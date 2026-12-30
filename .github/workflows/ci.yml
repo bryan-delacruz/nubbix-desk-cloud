@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # En main no se cancela: cortaría un despliegue por la mitad.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -65,3 +66,67 @@ jobs:
       - name: Container logs
         if: failure()
         run: docker logs desk
+
+  deploy:
+    name: Deploy to Cloud Run
+    needs: [test, container]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # para pedir el token temporal de Google; no hay claves guardadas en GitHub
+    environment:
+      name: production
+      url: ${{ steps.promote.outputs.url }}
+    env:
+      SERVICE: nubbix-desk
+      REGION: us-central1
+      IMAGE: us-central1-docker.pkg.dev/nubbix-desk-cloud/nubbix/nubbix-desk:${{ github.sha }}
+      CLOUDSDK_CORE_PROJECT: nubbix-desk-cloud
+    steps:
+      # Este job tiene acceso a la nube: sus acciones van fijadas por commit, no por etiqueta.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: projects/1033350415918/locations/global/workloadIdentityPools/github/providers/actions
+          service_account: github-deployer@nubbix-desk-cloud.iam.gserviceaccount.com
+
+      - name: Build and push image
+        run: |
+          gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      # Una sola instancia: los límites y las aprobaciones viven en memoria.
+      - name: Deploy without traffic
+        run: |
+          gcloud run deploy "$SERVICE" --region "$REGION" --image "$IMAGE" --quiet \
+            --no-traffic --tag candidate \
+            --service-account desk-runtime@nubbix-desk-cloud.iam.gserviceaccount.com \
+            --max-instances 1 --concurrency 20 --cpu 1 --memory 1Gi --timeout 120 --cpu-boost \
+            --set-env-vars DAILY_COST_USD=0.10 \
+            --set-secrets OPENAI_API_KEY=openai-api-key:1,API_TOKEN=api-token:1
+
+      - name: Check the candidate
+        id: candidate
+        run: |
+          candidate=$(gcloud run services describe "$SERVICE" --region "$REGION" --format json |
+            jq -ce '.status.traffic[] | select(.tag == "candidate")')
+          url=$(jq -re .url <<< "$candidate")
+          curl -sSf --retry 10 --retry-delay 3 --retry-all-errors --max-time 60 "$url/ready"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 60 -X POST "$url/v1/ask" \
+            -H 'content-type: application/json' -d '{"query":"hola"}')
+          test "$status" = 401
+          echo "revision=$(jq -re .revisionName <<< "$candidate")" >> "$GITHUB_OUTPUT"
+
+      - name: Send traffic to the new version
+        id: promote
+        env:
+          REVISION: ${{ steps.candidate.outputs.revision }}
+        run: |
+          gcloud run services update-traffic "$SERVICE" --region "$REGION" --to-revisions "$REVISION=100" --quiet
+          echo "url=$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')" >> "$GITHUB_OUTPUT"
