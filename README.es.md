@@ -9,7 +9,7 @@
 
 [🇺🇸 Read in English](./README.md)
 
-> Continuación de [Nubbix Desk](https://github.com/bryan-delacruz/nubbix-desk), un proyecto de curso que se conserva como se entregó. Este repositorio lleva el mismo núcleo multiagente hacia producción: agrega una [API HTTP](docs/http-api.md) con aprobación de tickets en un paso aparte y una imagen de contenedor. El siguiente paso es desplegarlo en la nube. Los resultados de los evals son del proyecto original.
+> Continuación de [Nubbix Desk](https://github.com/bryan-delacruz/nubbix-desk), un proyecto de curso que se conserva como se entregó. Este repositorio lleva el mismo núcleo multiagente hacia producción: agrega una [API HTTP](docs/http-api.md) con aprobación de tickets en un paso aparte y una imagen de contenedor. Cada cambio en `main` se [publica en Google Cloud Run](docs/deployment.md). Los resultados de los evals son del proyecto original.
 
 **Mesa de ayuda interna multi-agente** construida con **LangGraph**, **RAG híbrido**, un servidor **Model Context Protocol (MCP)** propio para gestión de tickets, confirmación **human-in-the-loop (HITL)** y trazabilidad en **Langfuse**.
 
