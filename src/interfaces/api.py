@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 from agents.desk import MAX_QUERY_CHARS, NubbixDesk, PendingApproval
 from ingest.ingest import load_corpus
 from mcp_server.validation import clean_email
-from src.domain.errors import DeskError
+from src.domain.errors import DeskError, EmptyQueryError
 from src.domain.models import DeskResponse
 from src.infrastructure.config import Settings
 from src.infrastructure.pricing import PRICES
@@ -39,6 +39,7 @@ from src.interfaces.container import Container
 log = logging.getLogger("nubbix.api")
 MIN_TOKEN_CHARS = 24
 MAX_PENDING = 100
+MAX_THREADS = 200  # conversaciones con memoria; al superarlo se olvida la menos usada
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -99,6 +100,8 @@ class ApiState:
     desk: NubbixDesk | None = None
     ready: Callable[[], bool] = lambda: False
     pending: dict[str, tuple[PendingApproval, float]] = field(default_factory=dict)
+    running: set[str] = field(default_factory=set)
+    threads: dict[str, None] = field(default_factory=dict)  # en orden de uso: la primera es la menos reciente
     requests: deque = field(default_factory=deque)
     spent_usd: float = 0.0
     spent_on: date | None = None
@@ -117,9 +120,11 @@ class ApiState:
         if self.spent_usd >= self.settings.daily_cost_usd:
             raise HTTPException(503, "Se alcanzó el presupuesto diario")
 
-    def drop_expired(self) -> None:
+    async def drop_expired(self) -> None:
         now = self.clock()
-        self.pending = {key: item for key, item in self.pending.items() if item[1] > now}
+        for key in [key for key, (_, expires_at) in self.pending.items() if expires_at <= now]:
+            if item := self.pending.pop(key, None):  # otro request pudo sacarla durante el await
+                await self.desk.discard(item[0])
 
     def hold(self, pending: PendingApproval) -> PendingResponse:
         approval_id = str(uuid.uuid4())
@@ -127,8 +132,33 @@ class ApiState:
         return PendingResponse(approval_id=approval_id, question=pending.payload["question"], tickets=pending.payload["tickets"],
                                expires_in_s=int(self.settings.approval_ttl_s))
 
-    def thread_is_waiting(self, thread_id: str) -> bool:
-        return any(item.config["configurable"]["thread_id"].endswith(f":{thread_id}") for item, _ in self.pending.values())
+    def is_busy(self, thread_id: str) -> bool:
+        """La conversación tiene una consulta en curso o una aprobación sin resolver."""
+        return thread_id in self.running or any(item.thread_id == thread_id for item, _ in self.pending.values())
+
+    @asynccontextmanager
+    async def using(self, thread_id: str | None) -> AsyncIterator[None]:
+        """Reserva la conversación: dos consultas a la vez mezclarían su estado y se aprobaría un ticket por otro."""
+        if thread_id is None:
+            yield
+            return
+        self.running.add(thread_id)
+        try:
+            yield
+            # Solo si salió bien: una consulta fallida no debe desplazar a una conversación con memoria.
+            self.threads.pop(thread_id, None)
+            self.threads[thread_id] = None
+        finally:
+            self.running.discard(thread_id)
+            await self.forget_oldest()
+
+    async def forget_oldest(self) -> None:
+        for thread_id in list(self.threads):
+            if len(self.threads) <= MAX_THREADS:
+                return
+            if not self.is_busy(thread_id):
+                self.threads.pop(thread_id, None)
+                await self.desk.forget(self.settings.employee_email, thread_id)
 
 
 def get_state(request: Request) -> ApiState:
@@ -146,10 +176,13 @@ def authorize(state: State, credentials: Annotated[HTTPAuthorizationCredentials 
 
 
 async def guarded(call) -> DeskResponse | PendingApproval:
-    """Los errores del dominio pueden traer detalles internos: van al log, no al cliente."""
+    """Solo el error de consulta vacía se muestra. Los demás pueden traer detalles internos: van al log.
+
+    Un error inesperado sigue de largo: el servidor lo registra y responde 500 sin detalles.
+    """
     try:
         return await call
-    except ValueError as error:
+    except EmptyQueryError as error:
         raise HTTPException(422, str(error)) from error
     except DeskError as error:
         log.error("consulta fallida: %s", type(error).__name__, exc_info=error)
@@ -210,22 +243,25 @@ def create_app(state: ApiState | None = None) -> FastAPI:
     @app.post("/v1/ask", dependencies=[Depends(authorize)], responses={202: {"model": PendingResponse}})
     async def ask(body: AskRequest, response: Response, api: State) -> DeskResponse | PendingResponse:
         api.check_budget()
-        api.drop_expired()
+        await api.drop_expired()
         if len(api.pending) >= MAX_PENDING:
             raise HTTPException(503, "Hay demasiadas aprobaciones pendientes")
-        if body.thread_id and api.thread_is_waiting(body.thread_id):
-            raise HTTPException(409, "Esta conversación espera una aprobación")
-        return deliver(api, await guarded(api.desk.start(body.query, api.settings.employee_email, body.thread_id)), response)
+        if body.thread_id and api.is_busy(body.thread_id):
+            raise HTTPException(409, "Esta conversación tiene una consulta en curso o una aprobación pendiente")
+        async with api.using(body.thread_id):
+            result = await guarded(api.desk.start(body.query, api.settings.employee_email, body.thread_id))
+            return deliver(api, result, response)
 
     @app.post("/v1/approvals/{approval_id}", dependencies=[Depends(authorize)], responses={202: {"model": PendingResponse}})
     async def decide(approval_id: str, body: ApprovalRequest, response: Response, api: State) -> DeskResponse | PendingResponse:
-        api.drop_expired()
+        await api.drop_expired()
         # pop antes del await: dos aprobaciones simultáneas no pueden crear el ticket dos veces.
         item = api.pending.pop(approval_id, None)
         if item is None:
             raise HTTPException(404, "La aprobación no existe, venció o ya se usó")
         pending = item[0]
-        result = await guarded(api.desk.resume(pending, "si" if body.approve else "no"))
-        return deliver(api, result, response, already_charged=pending.state.get("cost_usd", 0.0))
+        async with api.using(pending.thread_id):
+            result = await guarded(api.desk.resume(pending, "si" if body.approve else "no"))
+            return deliver(api, result, response, already_charged=pending.state.get("cost_usd", 0.0))
 
     return app

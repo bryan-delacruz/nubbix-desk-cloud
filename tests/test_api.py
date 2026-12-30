@@ -1,5 +1,6 @@
 """La API HTTP con el grafo real y puertos falsos: sin red ni API keys."""
 
+import asyncio
 import sqlite3
 from datetime import date
 
@@ -9,6 +10,7 @@ import pytest
 from src.domain.errors import TicketServiceError
 from src.domain.models import Domain
 from src.infrastructure.config import load_settings
+from src.interfaces import api as api_module
 from src.interfaces.api import ApiSettings, ApiState, check_prices, create_app
 from tests.fakes import FakeEscalatorLLM, FakeRouterLLM, ai, route
 from tests.test_graph import make_desk, ticket_scripts
@@ -35,7 +37,7 @@ def api(prompt):
         state = ApiState(ApiSettings(TOKEN, EMAIL, **settings), clock=Clock(), desk=desk, ready=lambda: True)
         app = create_app(state)
         app.state.api = state
-        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=AUTH)
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test", headers=AUTH)
         return client, tickets, state
 
     return build
@@ -179,6 +181,110 @@ async def test_startup_builds_the_index_and_talks_to_the_real_mcp_server(monkeyp
     assert done.status_code == 200 and done.json()["ticket_id"].startswith("TICK-")
     with sqlite3.connect(tmp_path / "t.db") as db:
         assert db.execute("select count(*) from tickets where employee_email = ?", (EMAIL,)).fetchone()[0] == 1
+
+
+def stored_threads(state) -> set[str]:
+    return set(state.desk.graph.checkpointer.storage)
+
+
+async def test_unexpected_value_errors_do_not_leak_details(api):
+    client, _, state = api([], {})
+
+    async def broken(*_args):
+        raise ValueError("campo interno: ana.perez@nubbix.com")
+
+    state.desk.start = broken
+    response = await client.post("/v1/ask", json={"query": "hola"})
+    assert response.status_code == 500 and "interno" not in response.text
+
+
+async def test_simultaneous_questions_cannot_share_a_conversation(api):
+    client, _, state = pending_ticket(api)
+    original, started, release = state.desk.start, asyncio.Event(), asyncio.Event()
+
+    async def slow(*args):
+        started.set()
+        await release.wait()
+        return await original(*args)
+
+    state.desk.start = slow
+    body = {"query": "no anda la VPN", "thread_id": "hilo-0001"}
+    first = asyncio.create_task(client.post("/v1/ask", json=body))
+    await started.wait()
+    assert (await client.post("/v1/ask", json=body)).status_code == 409
+    release.set()
+    assert (await first).status_code == 202
+
+
+async def test_conversation_is_released_after_a_failure(api):
+    client, _, state = api([], {})
+
+    async def broken(*_args):
+        raise TicketServiceError("INTERNAL", "x")
+
+    state.desk.start = broken
+    await client.post("/v1/ask", json={"query": "hola", "thread_id": "hilo-0001"})
+    assert not state.is_busy("hilo-0001")
+
+
+async def test_one_off_questions_leave_nothing_in_memory(api):
+    client, _, state = pending_ticket(api, approval_ttl_s=60)
+    await client.post("/v1/ask", json={"query": "no anda la VPN"})
+    assert len(stored_threads(state)) == 1  # pausada: hace falta para retomar
+    state.clock.now += 61
+    await client.post("/v1/approvals/x", json={"approve": True})
+    assert stored_threads(state) == set()
+
+    client, _, state = api([route(Domain.HR)], {Domain.HR: [ai("14 días")]})
+    await client.post("/v1/ask", json={"query": "¿vacaciones?"})
+    assert stored_threads(state) == set()
+
+
+async def test_conversation_keeps_its_history_in_one_checkpoint(api):
+    client, _, state = api([route(Domain.HR), route(Domain.HR)], {Domain.HR: [ai("14 días"), ai("3 días")]})
+    for query in ("¿vacaciones?", "¿y mudanza?"):
+        await client.post("/v1/ask", json={"query": query, "thread_id": "hilo-0001"})
+    [thread] = stored_threads(state)
+    saver = state.desk.graph.checkpointer
+    config = {"configurable": {"thread_id": thread}}
+    assert len(list(saver.list(config))) == 1
+    assert [turn["query"] for turn in state.desk.graph.get_state(config).values["history"]] == ["¿vacaciones?", "¿y mudanza?"]
+
+
+async def test_least_recent_conversation_is_forgotten(api, monkeypatch):
+    monkeypatch.setattr(api_module, "MAX_THREADS", 1)
+    client, _, state = api([route(Domain.HR), route(Domain.HR)], {Domain.HR: [ai("a"), ai("b")]})
+    for thread in ("hilo-0001", "hilo-0002"):
+        await client.post("/v1/ask", json={"query": "x", "thread_id": thread})
+    assert list(state.threads) == ["hilo-0002"]
+    assert [key.endswith(":hilo-0002") for key in stored_threads(state)] == [True]
+
+
+async def test_failed_question_does_not_displace_a_conversation(api, monkeypatch):
+    monkeypatch.setattr(api_module, "MAX_THREADS", 1)
+    client, _, state = api([route(Domain.HR)], {Domain.HR: [ai("a")]})
+    await client.post("/v1/ask", json={"query": "x", "thread_id": "hilo-0001"})
+    assert (await client.post("/v1/ask", json={"query": "   ", "thread_id": "hilo-0002"})).status_code == 422
+    assert list(state.threads) == ["hilo-0001"]
+    assert [key.endswith(":hilo-0001") for key in stored_threads(state)] == [True]
+
+
+async def test_waiting_for_a_person_does_not_count_as_work(api, monkeypatch):
+    client, _, state = pending_ticket(api)
+    waiting = await client.post("/v1/ask", json={"query": "no anda la VPN"})
+    pending, _ = state.pending[waiting.json()["approval_id"]]
+    seen = []
+    original = state.desk.graph.ainvoke
+
+    async def spy(step, config):
+        seen.append(step)
+        return await original(step, config)
+
+    monkeypatch.setattr(state.desk.graph, "ainvoke", spy)
+    await asyncio.sleep(0.3)
+    done = await client.post(f"/v1/approvals/{waiting.json()['approval_id']}", json={"approve": True})
+    assert done.json()["latency_s"] < pending.active_s + 0.2
+    assert seen[0].update["started_at"] > pending.state["started_at"] + 0.25
 
 
 @pytest.mark.parametrize("limits", [{"daily_cost_usd": float("nan")}, {"daily_cost_usd": float("inf")}, {"daily_cost_usd": 0},

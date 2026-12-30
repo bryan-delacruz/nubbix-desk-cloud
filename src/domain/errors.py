@@ -5,6 +5,10 @@ class DeskError(Exception):
     """Base de los errores de Nubbix Desk."""
 
 
+class EmptyQueryError(ValueError):
+    """La consulta no tiene texto. Es un error de quien llama: su mensaje se le puede mostrar."""
+
+
 class LLMError(DeskError):
     """Falla al llamar a un modelo. `transient` indica si tiene sentido reintentar."""
 
