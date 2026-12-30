@@ -12,6 +12,7 @@ pedir tickets de otra persona. Con SSO, saldría del JWT.
 
 import hmac
 import logging
+import math
 import os
 import time
 import uuid
@@ -31,6 +32,8 @@ from ingest.ingest import load_corpus
 from mcp_server.validation import clean_email
 from src.domain.errors import DeskError
 from src.domain.models import DeskResponse
+from src.infrastructure.config import Settings
+from src.infrastructure.pricing import PRICES
 from src.interfaces.container import Container
 
 log = logging.getLogger("nubbix.api")
@@ -53,11 +56,15 @@ class ApiSettings:
         if len(self.token) < MIN_TOKEN_CHARS:
             raise ValueError(f"API_TOKEN es obligatorio y debe tener al menos {MIN_TOKEN_CHARS} caracteres")
         clean_email(self.employee_email)
+        for name, value in (("RATE_LIMIT_PER_MINUTE", self.rate_limit_per_minute), ("DAILY_COST_USD", self.daily_cost_usd),
+                            ("APPROVAL_TTL_SECONDS", self.approval_ttl_s)):
+            if not (math.isfinite(value) and value > 0):  # con nan o inf, el límite nunca cortaría
+                raise ValueError(f"{name} debe ser un número mayor que cero")
 
     @classmethod
     def from_env(cls) -> "ApiSettings":
         return cls(
-            token=os.getenv("API_TOKEN", ""),
+            token=os.getenv("API_TOKEN", "").strip(),  # un secreto suele traer un salto de línea al final
             employee_email=os.getenv("API_EMPLOYEE_EMAIL", "ana.perez@nubbix.com"),
             rate_limit_per_minute=int(os.getenv("RATE_LIMIT_PER_MINUTE") or 20),
             daily_cost_usd=float(os.getenv("DAILY_COST_USD") or 0.50),
@@ -160,6 +167,12 @@ def deliver(state: ApiState, result: DeskResponse | PendingApproval, response: R
     return result
 
 
+def check_prices(settings: Settings) -> None:
+    """Un modelo sin precio conocido cuenta como USD 0: el presupuesto diario nunca cortaría."""
+    if unknown := [model for model in (settings.chat_model, settings.embedding_model) if model not in PRICES]:
+        raise ValueError(f"Falta el precio de {', '.join(unknown)} en src/infrastructure/pricing.py")
+
+
 def create_app(state: ApiState | None = None) -> FastAPI:
     """Sin argumentos arma todo desde el entorno. Los tests pasan un `ApiState` con un desk falso."""
 
@@ -169,8 +182,9 @@ def create_app(state: ApiState | None = None) -> FastAPI:
             app.state.api = state
             yield
             return
+        container = Container()  # carga .env: tiene que ir antes de leer la configuración de la API
         settings = ApiSettings.from_env()
-        container = Container()
+        check_prices(container.settings)
         knowledge = container.knowledge()
         if settings.ingest_on_start and not knowledge.is_ready():
             knowledge.ingest(load_corpus())

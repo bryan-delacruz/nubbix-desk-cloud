@@ -8,7 +8,8 @@ import pytest
 
 from src.domain.errors import TicketServiceError
 from src.domain.models import Domain
-from src.interfaces.api import ApiSettings, ApiState, create_app
+from src.infrastructure.config import load_settings
+from src.interfaces.api import ApiSettings, ApiState, check_prices, create_app
 from tests.fakes import FakeEscalatorLLM, FakeRouterLLM, ai, route
 from tests.test_graph import make_desk, ticket_scripts
 from tests.test_infrastructure import FakeEmbedder
@@ -178,3 +179,35 @@ async def test_startup_builds_the_index_and_talks_to_the_real_mcp_server(monkeyp
     assert done.status_code == 200 and done.json()["ticket_id"].startswith("TICK-")
     with sqlite3.connect(tmp_path / "t.db") as db:
         assert db.execute("select count(*) from tickets where employee_email = ?", (EMAIL,)).fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("limits", [{"daily_cost_usd": float("nan")}, {"daily_cost_usd": float("inf")}, {"daily_cost_usd": 0},
+                                    {"rate_limit_per_minute": -1}, {"approval_ttl_s": 0}])
+def test_limits_that_never_trigger_are_rejected(limits):
+    with pytest.raises(ValueError, match="mayor que cero"):
+        ApiSettings(TOKEN, EMAIL, **limits)
+
+
+def test_token_ignores_a_trailing_newline(monkeypatch):
+    monkeypatch.setenv("API_TOKEN", f"{TOKEN}\n")
+    assert ApiSettings.from_env().token == TOKEN
+
+
+async def test_startup_reads_env_file_and_rejects_models_without_price(monkeypatch, tmp_path):
+    values = {"API_TOKEN": TOKEN, "OPENAI_API_KEY": "fake", "OPENAI_MODEL": "modelo-sin-precio", "CHROMA_DIR": str(tmp_path / "chroma")}
+    for name in values:
+        monkeypatch.setenv(name, "x")  # para que monkeypatch limpie lo que cargue .env
+        monkeypatch.delenv(name)
+    (tmp_path / ".env").write_text("\n".join(f"{name}={value}" for name, value in values.items()))
+    monkeypatch.setattr("src.infrastructure.config.ROOT", tmp_path)
+    app = create_app()
+    with pytest.raises(ValueError, match="modelo-sin-precio"):  # pasó la validación del token: leyó .env
+        async with app.router.lifespan_context(app):
+            pass
+
+
+def test_default_models_have_a_price(monkeypatch):
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
+    monkeypatch.setattr("src.infrastructure.config.load_dotenv", lambda *_args: None)
+    check_prices(load_settings())
